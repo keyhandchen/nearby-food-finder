@@ -62,7 +62,7 @@
       const raw = localStorage.getItem(STORAGE_KEY_API);
       if (raw) return JSON.parse(raw);
     } catch (_) {}
-    return { mode: "demo", apiKey: "" };
+    return { mode: "osm", apiKey: "" };
   }
 
   function saveApiConfig(config) {
@@ -75,7 +75,10 @@
 
   function updateDataSourceBadge() {
     const hasKey = Boolean(state.apiConfig.apiKey);
-    if (state.apiConfig.mode === "gemini" && hasKey) {
+    if (state.apiConfig.mode === "osm") {
+      els.dataSourceBadge.textContent = "免費即時地圖模式";
+      els.dataSourceBadge.className = "badge badge-live";
+    } else if (state.apiConfig.mode === "gemini" && hasKey) {
       els.dataSourceBadge.textContent = "Gemini API 模式";
       els.dataSourceBadge.className = "badge badge-live";
     } else if (state.apiConfig.mode === "google_places" && hasKey) {
@@ -390,11 +393,164 @@
     });
   }
 
+  // 完全免費：透過 OpenStreetMap Overpass API 搜尋附近真實餐廳（免 API Key）
+  async function fetchOsmRestaurants(coords) {
+    const [, maxDist] = state.filters.distanceRange.split("-").map(Number);
+    const radius = Math.min(Math.max(maxDist || 500, 200), 1000);
+
+    const query = `
+      [out:json][timeout:20];
+      (
+        node["amenity"~"^(restaurant|cafe|fast_food|food_court|ice_cream)$"](around:${radius},${coords.lat},${coords.lng});
+        way["amenity"~"^(restaurant|cafe|fast_food|food_court|ice_cream)$"](around:${radius},${coords.lat},${coords.lng});
+        node["shop"="bakery"](around:${radius},${coords.lat},${coords.lng});
+      );
+      out center 60;
+    `;
+
+    const endpoints = [
+      "https://overpass-api.de/api/interpreter",
+      "https://overpass.kumi.systems/api/interpreter",
+    ];
+
+    let data = null;
+    let lastError = null;
+    for (const url of endpoints) {
+      try {
+        const res = await fetch(url, {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded;charset=UTF-8" },
+          body: `data=${encodeURIComponent(query)}`,
+        });
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        data = await res.json();
+        break;
+      } catch (err) {
+        lastError = err;
+      }
+    }
+
+    if (!data) {
+      throw new Error(`OpenStreetMap 伺服器忙碌中（${lastError?.message || "連線失敗"}），請稍後再試。`);
+    }
+
+    const categoryPhotos = {
+      "日式料理": "https://images.unsplash.com/photo-1569718212165-3a8278d5f624?auto=format&fit=crop&w=800&q=80",
+      "台式小吃": "https://images.unsplash.com/photo-1582878826629-29b7ad1cdc43?auto=format&fit=crop&w=800&q=80",
+      "義式/西餐": "https://images.unsplash.com/photo-1473093295043-cdd812d0e601?auto=format&fit=crop&w=800&q=80",
+      "火鍋/燒肉": "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=800&q=80",
+      "早午餐/咖啡": "https://images.unsplash.com/photo-1525351484163-7529414344d8?auto=format&fit=crop&w=800&q=80",
+      "泰式/異國": "https://images.unsplash.com/photo-1559314809-0d155014e29e?auto=format&fit=crop&w=800&q=80",
+      "甜點/飲料": "https://images.unsplash.com/photo-1565958011703-44f9829ba187?auto=format&fit=crop&w=800&q=80",
+    };
+
+    function mapOsmCategory(tags) {
+      const cuisine = (tags.cuisine || "").toLowerCase();
+      const name = (tags["name:zh-Hant"] || tags["name:zh"] || tags.name || "").toLowerCase();
+      const amenity = tags.amenity || "";
+
+      if (/japanese|ramen|sushi|izakaya|udon|curry|donburi/.test(cuisine) || /拉麵|壽司|日式|丼|咖哩|居酒屋|定食/.test(name)) {
+        return "日式料理";
+      }
+      if (/hotpot|bbq|barbecue|korean_bbq/.test(cuisine) || /火鍋|鍋物|燒肉|燒烤|涮涮鍋/.test(name)) {
+        return "火鍋/燒肉";
+      }
+      if (/italian|pizza|pasta|steak|burger|french|western|american/.test(cuisine) || /義大利麵|義式|披薩|牛排|漢堡|餐酒館/.test(name)) {
+        return "義式/西餐";
+      }
+      if (/thai|vietnamese|korean|indian|mexican|southeast_asian/.test(cuisine) || /泰式|越式|韓式|印度|異國/.test(name)) {
+        return "泰式/異國";
+      }
+      if (amenity === "cafe" || /coffee|breakfast|brunch|sandwich/.test(cuisine) || /咖啡|早午餐|早餐|吐司|cafe|coffee/.test(name)) {
+        return "早午餐/咖啡";
+      }
+      if (amenity === "ice_cream" || tags.shop === "bakery" || /dessert|cake|bubble_tea|tea|bakery|ice_cream/.test(cuisine) || /甜點|蛋糕|烘焙|麵包|茶|豆花|冰|飲料/.test(name)) {
+        return "甜點/飲料";
+      }
+      return "台式小吃";
+    }
+
+    function buildOsmAddress(tags) {
+      if (tags["addr:full"]) return tags["addr:full"];
+      const parts = [
+        tags["addr:city"],
+        tags["addr:district"],
+        tags["addr:street"],
+        tags["addr:housenumber"] ? `${tags["addr:housenumber"]}號` : "",
+      ].filter(Boolean);
+      return parts.length > 0 ? parts.join("") : "請點擊導航查看詳細地址";
+    }
+
+    const seenNames = new Set();
+    const results = [];
+    for (const el of data.elements || []) {
+      const tags = el.tags || {};
+      const name = tags["name:zh-Hant"] || tags["name:zh"] || tags.name;
+      if (!name || seenNames.has(name)) continue;
+      seenNames.add(name);
+
+      const lat = el.lat ?? el.center?.lat;
+      const lng = el.lon ?? el.center?.lon;
+      if (typeof lat !== "number" || typeof lng !== "number") continue;
+
+      const category = mapOsmCategory(tags);
+      const distanceM = haversineMeters(coords.lat, coords.lng, lat, lng);
+      const address = buildOsmAddress(tags);
+      const mapUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${name} ${address === "請點擊導航查看詳細地址" ? "" : address}`.trim())}`;
+
+      results.push({
+        id: `osm-${el.id}`,
+        name,
+        category,
+        photos: [categoryPhotos[category] || categoryPhotos["台式小吃"]],
+        photoSource: "OpenStreetMap 免費即時資料",
+        isOsmFree: true,
+        rating: null,
+        reviewCount: null,
+        recent6MonthsRating: null,
+        lat,
+        lng,
+        distanceM,
+        address,
+        hours: { text: tags.opening_hours || "請點擊導航查看 Google 地圖營業時間" },
+        openNow: true,
+        avgPrice: null,
+        priceRange: "請見 Google 地圖菜單與售價",
+        menu: [
+          {
+            section: "免費地圖資料說明",
+            name: "點擊下方「在 Google 地圖開啟導航」",
+            desc: "即可直接查看此店家的 Google 星星評分、近半年評論、實景照片與完整菜單售價",
+            price: null,
+          },
+        ],
+        mapUrl,
+      });
+    }
+
+    return results;
+  }
+
   async function loadRestaurantsForCoords(coords) {
     state.userCoords = coords;
     const hasKey = Boolean(state.apiConfig.apiKey);
 
-    if (state.apiConfig.mode === "gemini" && hasKey) {
+    if (state.apiConfig.mode === "osm") {
+      setLocationStatus("loading", "正在免費搜尋你附近的真實餐廳…", `座標：${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`);
+      try {
+        state.restaurants = await fetchOsmRestaurants(coords);
+        const accuracyText = coords.accuracy ? `（誤差約 ${Math.round(coords.accuracy)} 公尺）` : "";
+        setLocationStatus(
+          "active",
+          coords.label || "已取得你的即時 GPS 定位（免費地圖）",
+          `座標：${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}${accuracyText}`
+        );
+      } catch (err) {
+        console.error(err);
+        state.restaurants = buildMockRestaurants(coords);
+        setLocationStatus("error", "免費地圖查詢暫時忙碌，已先顯示模擬資料", err.message);
+      }
+    } else if (state.apiConfig.mode === "gemini" && hasKey) {
       setLocationStatus("loading", "正在透過 Gemini + Google 地圖搜尋附近美食…", `座標：${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`);
       try {
         state.restaurants = await fetchGeminiRestaurants(coords, state.apiConfig.apiKey);
@@ -473,11 +629,11 @@
     const kw = keyword.trim().toLowerCase();
 
     return state.restaurants.filter((r) => {
-      if (r.rating < minRating) return false;
-      if (r.reviewCount < minReviews) return false;
-      if (r.recent6MonthsRating < minRecentRating) return false;
+      if (typeof r.rating === "number" && r.rating < minRating) return false;
+      if (typeof r.reviewCount === "number" && r.reviewCount < minReviews) return false;
+      if (typeof r.recent6MonthsRating === "number" && r.recent6MonthsRating < minRecentRating) return false;
       if (r.distanceM < minDist || r.distanceM > maxDist) return false;
-      if (priceRange !== "all") {
+      if (priceRange !== "all" && !r.isOsmFree) {
         const [minP, maxP] = priceRange.split("-").map(Number);
         const price = getRestaurantAvgPrice(r);
         if (price == null || price < minP || price > maxP) return false;
@@ -619,9 +775,15 @@
           </div>
 
           <div class="rating-row">
-            <span class="rating-pill"><span class="star">★</span> ${r.rating.toFixed(1)}</span>
-            <span class="rating-pill recent-pill">近半年 ★ ${r.recent6MonthsRating.toFixed(1)}</span>
-            <span class="review-count">${r.reviewCount} 則評論</span>
+            ${
+              typeof r.rating === "number"
+                ? `
+                  <span class="rating-pill"><span class="star">★</span> ${r.rating.toFixed(1)}</span>
+                  <span class="rating-pill recent-pill">近半年 ★ ${(r.recent6MonthsRating ?? r.rating).toFixed(1)}</span>
+                  <span class="review-count">${r.reviewCount ?? 0} 則評論</span>
+                `
+                : `<span class="rating-pill recent-pill">免費即時地圖資料・點導航看 Google 評分與菜單</span>`
+            }
           </div>
 
           <div class="info-list">
@@ -677,7 +839,10 @@
   function openMenuModal(r) {
     els.menuModalCategory.textContent = r.category;
     els.menuModalTitle.textContent = r.name;
-    els.menuModalMeta.textContent = `★ ${r.rating.toFixed(1)}（${r.reviewCount} 則評論）・近半年 ★ ${r.recent6MonthsRating.toFixed(1)}・距離 ${r.distanceM} 公尺`;
+    els.menuModalMeta.textContent =
+      typeof r.rating === "number"
+        ? `★ ${r.rating.toFixed(1)}（${r.reviewCount} 則評論）・近半年 ★ ${(r.recent6MonthsRating ?? r.rating).toFixed(1)}・距離 ${r.distanceM} 公尺`
+        : `距離 ${r.distanceM} 公尺・OpenStreetMap 免費即時資料`;
     els.menuModalMapLink.href = r.mapUrl;
 
     // 依菜單分類分組
@@ -850,8 +1015,8 @@
   });
 
   els.clearApiKeyBtn.addEventListener("click", () => {
-    saveApiConfig({ mode: "demo", apiKey: "" });
-    els.dataSourceSelect.value = "demo";
+    saveApiConfig({ mode: "osm", apiKey: "" });
+    els.dataSourceSelect.value = "osm";
     els.apiKeyInput.value = "";
     els.apiModal.close();
     if (state.userCoords) {
