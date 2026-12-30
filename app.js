@@ -74,9 +74,17 @@
   }
 
   function updateDataSourceBadge() {
-    const isLive = state.apiConfig.mode === "google_places" && Boolean(state.apiConfig.apiKey);
-    els.dataSourceBadge.textContent = isLive ? "Google Places API 模式" : "模擬資料模式";
-    els.dataSourceBadge.className = `badge ${isLive ? "badge-live" : "badge-demo"}`;
+    const hasKey = Boolean(state.apiConfig.apiKey);
+    if (state.apiConfig.mode === "gemini" && hasKey) {
+      els.dataSourceBadge.textContent = "Gemini API 模式";
+      els.dataSourceBadge.className = "badge badge-live";
+    } else if (state.apiConfig.mode === "google_places" && hasKey) {
+      els.dataSourceBadge.textContent = "Google Places API 模式";
+      els.dataSourceBadge.className = "badge badge-live";
+    } else {
+      els.dataSourceBadge.textContent = "模擬資料模式";
+      els.dataSourceBadge.className = "badge badge-demo";
+    }
   }
 
   // 計算兩點間 Haversine 距離（公尺）
@@ -267,11 +275,136 @@
     });
   }
 
+  // 使用 Gemini API（gemini-2.5-flash + Google Maps Grounding）搜尋附近真實美食
+  async function fetchGeminiRestaurants(coords, apiKey) {
+    const [minDist, maxDist] = state.filters.distanceRange.split("-").map(Number);
+    const prompt = `你是一位台灣在地美食搜尋助手。請使用 Google 地圖查詢座標 (${coords.lat.toFixed(6)}, ${coords.lng.toFixed(6)}) 附近 ${minDist || 50} 到 ${maxDist || 500} 公尺內的真實餐廳（盡量找評分 4.1 顆星以上、評論數 150 則以上的熱門店家，最多 10 間）。
+
+請只回傳一個合法的 JSON 陣列（不要任何額外解說文字），每個元素格式如下：
+[
+  {
+    "name": "真實店名",
+    "category": "從以下選一：日式料理、台式小吃、義式/西餐、火鍋/燒肉、早午餐/咖啡、泰式/異國、甜點/飲料",
+    "rating": 4.4,
+    "reviewCount": 320,
+    "recent6MonthsRating": 4.3,
+    "lat": 25.041,
+    "lng": 121.568,
+    "address": "完整地址",
+    "hoursText": "營業時間（例如 週一至週日 11:00–21:00）",
+    "openNow": true,
+    "avgPrice": 180,
+    "priceRange": "NT$120–250",
+    "menu": [
+      { "section": "招牌餐點", "name": "菜名", "desc": "簡短介紹", "price": 150 }
+    ]
+  }
+]`;
+
+    const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+    const response = await fetch(endpoint, {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        contents: [{ role: "user", parts: [{ text: prompt }] }],
+        tools: [{ googleMaps: {} }],
+        toolConfig: {
+          retrievalConfig: {
+            latLng: { latitude: coords.lat, longitude: coords.lng },
+          },
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Gemini API 錯誤 (${response.status}): ${errText}`);
+    }
+
+    const data = await response.json();
+    const candidate = data.candidates?.[0];
+    const rawText = (candidate?.content?.parts || []).map((p) => p.text || "").join("\n");
+
+    // 從回覆中擷取 JSON 陣列
+    const jsonMatch = rawText.match(/\[[\s\S]*\]/);
+    if (!jsonMatch) {
+      throw new Error("Gemini 回傳格式無法解析為餐廳清單，請再試一次。");
+    }
+
+    const parsed = JSON.parse(jsonMatch[0]);
+    if (!Array.isArray(parsed) || parsed.length === 0) {
+      throw new Error("Gemini 未在附近找到符合的餐廳資料。");
+    }
+
+    // 收集 groundingChunks 裡的真實 Google Maps 連結
+    const groundingChunks = candidate?.groundingMetadata?.groundingChunks || [];
+    const mapUriByTitle = new Map();
+    for (const chunk of groundingChunks) {
+      if (chunk.maps?.title && chunk.maps?.uri) {
+        mapUriByTitle.set(chunk.maps.title.toLowerCase(), chunk.maps.uri);
+      }
+    }
+
+    const categoryPhotos = {
+      "日式料理": "https://images.unsplash.com/photo-1569718212165-3a8278d5f624?auto=format&fit=crop&w=800&q=80",
+      "台式小吃": "https://images.unsplash.com/photo-1582878826629-29b7ad1cdc43?auto=format&fit=crop&w=800&q=80",
+      "義式/西餐": "https://images.unsplash.com/photo-1473093295043-cdd812d0e601?auto=format&fit=crop&w=800&q=80",
+      "火鍋/燒肉": "https://images.unsplash.com/photo-1555939594-58d7cb561ad1?auto=format&fit=crop&w=800&q=80",
+      "早午餐/咖啡": "https://images.unsplash.com/photo-1525351484163-7529414344d8?auto=format&fit=crop&w=800&q=80",
+      "泰式/異國": "https://images.unsplash.com/photo-1559314809-0d155014e29e?auto=format&fit=crop&w=800&q=80",
+      "甜點/飲料": "https://images.unsplash.com/photo-1565958011703-44f9829ba187?auto=format&fit=crop&w=800&q=80",
+    };
+
+    return parsed.map((item, idx) => {
+      const lat = typeof item.lat === "number" ? item.lat : coords.lat;
+      const lng = typeof item.lng === "number" ? item.lng : coords.lng;
+      const distanceM = haversineMeters(coords.lat, coords.lng, lat, lng);
+      const matchedUri = mapUriByTitle.get((item.name || "").toLowerCase());
+      const fallbackPhoto = categoryPhotos[item.category] || categoryPhotos["台式小吃"];
+
+      return {
+        id: `gemini-${idx}`,
+        name: item.name || "未命名餐廳",
+        category: item.category || "餐廳",
+        photos: [fallbackPhoto],
+        photoSource: "Gemini + Google 地圖資料",
+        rating: Number(item.rating) || 4.2,
+        reviewCount: Number(item.reviewCount) || 150,
+        recent6MonthsRating: Number(item.recent6MonthsRating) || Number(item.rating) || 4.1,
+        lat,
+        lng,
+        distanceM,
+        address: item.address || "請見 Google 地圖",
+        hours: { text: item.hoursText || "請見 Google 地圖營業時間" },
+        openNow: typeof item.openNow === "boolean" ? item.openNow : true,
+        avgPrice: typeof item.avgPrice === "number" ? item.avgPrice : null,
+        priceRange: item.priceRange || "請見菜單",
+        menu:
+          Array.isArray(item.menu) && item.menu.length > 0
+            ? item.menu
+            : [{ section: "招牌餐點", name: "請點擊導航查看 Google 地圖菜單", desc: "", price: null }],
+        mapUrl:
+          matchedUri ||
+          `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.name || ""} ${item.address || ""}`)}`,
+      };
+    });
+  }
+
   async function loadRestaurantsForCoords(coords) {
     state.userCoords = coords;
-    const isLive = state.apiConfig.mode === "google_places" && Boolean(state.apiConfig.apiKey);
+    const hasKey = Boolean(state.apiConfig.apiKey);
 
-    if (isLive) {
+    if (state.apiConfig.mode === "gemini" && hasKey) {
+      setLocationStatus("loading", "正在透過 Gemini + Google 地圖搜尋附近美食…", `座標：${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`);
+      try {
+        state.restaurants = await fetchGeminiRestaurants(coords, state.apiConfig.apiKey);
+        setLocationStatus("active", coords.label || "已取得 GPS 定位（Gemini 即時搜尋）", `座標：${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`);
+      } catch (err) {
+        console.error(err);
+        state.restaurants = buildMockRestaurants(coords);
+        setLocationStatus("error", "Gemini API 呼叫失敗，已自動切換為模擬資料", err.message);
+      }
+    } else if (state.apiConfig.mode === "google_places" && hasKey) {
       setLocationStatus("loading", "正在透過 Google Places API 搜尋附近美食…", `座標：${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`);
       try {
         state.restaurants = await fetchGooglePlacesRestaurants(coords, state.apiConfig.apiKey);
