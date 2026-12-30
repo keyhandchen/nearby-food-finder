@@ -124,44 +124,75 @@
     });
   }
 
-  // 預留：Google Places API (New) Nearby Search 串接
+  // 動態載入 Google Maps JavaScript API（瀏覽器端官方建議做法，支援 HTTP Referrer 限制）
+  let loadedMapsApiKey = null;
+  function loadGoogleMapsPlacesLib(apiKey) {
+    if (window.google?.maps?.importLibrary && loadedMapsApiKey === apiKey) {
+      return window.google.maps.importLibrary("places");
+    }
+    return new Promise((resolve, reject) => {
+      const existing = document.getElementById("gmaps-js-sdk");
+      if (existing) existing.remove();
+
+      const script = document.createElement("script");
+      script.id = "gmaps-js-sdk";
+      script.async = true;
+      script.src = `https://maps.googleapis.com/maps/api/js?key=${encodeURIComponent(apiKey)}&libraries=places&language=zh-TW&v=weekly`;
+      script.onload = async () => {
+        try {
+          loadedMapsApiKey = apiKey;
+          const lib = await window.google.maps.importLibrary("places");
+          resolve(lib);
+        } catch (err) {
+          reject(err);
+        }
+      };
+      script.onerror = () => reject(new Error("無法載入 Google Maps JavaScript API，請確認 API Key 與網路狀態。"));
+      document.head.appendChild(script);
+    });
+  }
+
+  // Google Places API (New) via Maps JS SDK Nearby Search
   async function fetchGooglePlacesRestaurants(coords, apiKey) {
+    if (!apiKey || !apiKey.startsWith("AIza")) {
+      throw new Error("API Key 格式不正確（Google Maps API Key 應為 AIza 開頭）。");
+    }
+
+    const { Place, SearchNearbyRankPreference } = await loadGoogleMapsPlacesLib(apiKey);
     const [, maxDist] = state.filters.distanceRange.split("-").map(Number);
     const radius = Math.min(Math.max(maxDist || 500, 200), 1000);
 
-    const response = await fetch("https://places.googleapis.com/v1/places:searchNearby", {
-      method: "POST",
-      headers: {
-        "Content-Type": "application/json",
-        "X-Goog-Api-Key": apiKey,
-        "X-Goog-FieldMask":
-          "places.id,places.displayName,places.formattedAddress,places.location,places.rating,places.userRatingCount,places.regularOpeningHours,places.currentOpeningHours,places.primaryTypeDisplayName,places.priceLevel,places.reviews,places.photos,places.googleMapsUri",
+    const request = {
+      fields: [
+        "id",
+        "displayName",
+        "formattedAddress",
+        "location",
+        "rating",
+        "userRatingCount",
+        "regularOpeningHours",
+        "primaryTypeDisplayName",
+        "priceLevel",
+        "reviews",
+        "photos",
+        "googleMapsURI",
+      ],
+      locationRestriction: {
+        center: { lat: coords.lat, lng: coords.lng },
+        radius,
       },
-      body: JSON.stringify({
-        includedTypes: ["restaurant", "cafe", "bakery"],
-        maxResultCount: 20,
-        languageCode: "zh-TW",
-        locationRestriction: {
-          circle: {
-            center: { latitude: coords.lat, longitude: coords.lng },
-            radius,
-          },
-        },
-      }),
-    });
+      includedPrimaryTypes: ["restaurant", "cafe", "bakery"],
+      maxResultCount: 20,
+      rankPreference: SearchNearbyRankPreference.DISTANCE,
+      language: "zh-TW",
+    };
 
-    if (!response.ok) {
-      const errText = await response.text();
-      throw new Error(`Google Places API 錯誤 (${response.status}): ${errText}`);
-    }
-
-    const data = await response.json();
-    const places = data.places || [];
+    const { places = [] } = await Place.searchNearby(request);
     const sixMonthsAgo = Date.now() - 180 * 24 * 60 * 60 * 1000;
 
     return places.map((p) => {
-      const lat = p.location?.latitude ?? coords.lat;
-      const lng = p.location?.longitude ?? coords.lng;
+      const lat = typeof p.location?.lat === "function" ? p.location.lat() : coords.lat;
+      const lng = typeof p.location?.lng === "function" ? p.location.lng() : coords.lng;
       const distanceM = haversineMeters(coords.lat, coords.lng, lat, lng);
 
       // 以 API 回傳的最新評論估算近半年平均評分
@@ -180,16 +211,24 @@
 
       const weekdayDesc = p.regularOpeningHours?.weekdayDescriptions?.[0] || "請查看 Google 地圖營業時間";
 
-      // 自動從 Google Places API (New) 取得店家照片 URL（最多取 4 張）
+      // 透過 Maps JS SDK 取得店家 Google 地圖照片（最多 4 張）
       const photos = (p.photos || [])
         .slice(0, 4)
-        .filter((ph) => ph.name)
-        .map(
-          (ph) =>
-            `https://places.googleapis.com/v1/${ph.name}/media?maxHeightPx=480&maxWidthPx=800&key=${encodeURIComponent(apiKey)}`
-        );
+        .map((ph) => {
+          try {
+            return ph.getURI({ maxWidth: 800, maxHeight: 480 });
+          } catch (_) {
+            return null;
+          }
+        })
+        .filter(Boolean);
 
       const priceLevelMap = {
+        FREE: { avg: 0, label: "免費" },
+        INEXPENSIVE: { avg: 120, label: "平價（約 NT$100–150）" },
+        MODERATE: { avg: 250, label: "中等（約 NT$180–300）" },
+        EXPENSIVE: { avg: 480, label: "中高價（約 NT$350–600）" },
+        VERY_EXPENSIVE: { avg: 850, label: "高價（NT$600 以上）" },
         PRICE_LEVEL_FREE: { avg: 0, label: "免費" },
         PRICE_LEVEL_INEXPENSIVE: { avg: 120, label: "平價（約 NT$100–150）" },
         PRICE_LEVEL_MODERATE: { avg: 250, label: "中等（約 NT$180–300）" },
@@ -200,8 +239,8 @@
 
       return {
         id: p.id,
-        name: p.displayName?.text || "未命名餐廳",
-        category: p.primaryTypeDisplayName?.text || "餐廳",
+        name: p.displayName || "未命名餐廳",
+        category: p.primaryTypeDisplayName || "餐廳",
         photos,
         photoSource: photos.length > 0 ? "Google 地圖照片" : null,
         rating: p.rating ?? 0,
@@ -212,7 +251,7 @@
         distanceM,
         address: p.formattedAddress || "地址未提供",
         hours: { text: weekdayDesc },
-        openNow: p.currentOpeningHours?.openNow ?? true,
+        openNow: true,
         avgPrice: priceInfo ? priceInfo.avg : null,
         priceRange: priceInfo ? priceInfo.label : "請見 Google 地圖菜單",
         menu: [
@@ -223,7 +262,7 @@
             price: null,
           },
         ],
-        mapUrl: p.googleMapsUri || `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
+        mapUrl: p.googleMapsURI || `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
       };
     });
   }
