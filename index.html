@@ -177,9 +177,9 @@
       <div class="info-box">
         <strong>串接說明：</strong>
         <ul>
-          <li>填入 Google Maps Platform 的 <code>Places API (New)</code> Key 後，可切換為即時搜尋附近餐廳。</li>
-          <li>Google Places API 原生僅回傳總評分與最新 5 則評論，不直接提供完整菜單售價；切換至 API 模式時，系統會以最新評論估算近半年分數，並提供 Google 地圖菜單連結。</li>
-          <li>API Key 僅儲存在你的瀏覽器 <code>localStorage</code> 中，不會上傳至任何第三方伺服器。</li>
+          <li>請在 Google Cloud Console 啟用 <code>Maps JavaScript API</code> 與 <code>Places API (New)</code>，並填入 <code>AIza...</code> 開頭的 API Key。</li>
+          <li>Google Places API 原生僅回傳總評分與最新 5 則評論，不直接提供完整菜單售價；系統會以最新評論估算近半年分數，並自動載入 Google 地圖照片與導航連結。</li>
+          <li>API Key 僅儲存在你的瀏覽器 <code>localStorage</code> 中，建議在 Google Cloud Console 設定 HTTP Referrer 限制（如 <code>https://keyhandchen.github.io/*</code>）。</li>
         </ul>
       </div>
 
