@@ -1,0 +1,209 @@
+<!DOCTYPE html>
+<html lang="zh-Hant-TW">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>附近嚴選美食搜尋｜200–500m 高評價餐廳</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <header class="app-header">
+    <div class="header-inner">
+      <div class="brand">
+        <span class="brand-icon" aria-hidden="true">🍜</span>
+        <div>
+          <h1>附近嚴選美食搜尋</h1>
+          <p class="subtitle">4.1★ 以上・評論 150+・近半年 4.0★+・距離 200–500m</p>
+        </div>
+      </div>
+      <div class="header-actions">
+        <span id="dataSourceBadge" class="badge badge-demo">模擬資料模式</span>
+        <button id="openApiModalBtn" class="btn btn-outline" type="button">
+          ⚙️ API 設定
+        </button>
+      </div>
+    </div>
+  </header>
+
+  <main class="container">
+    <!-- 定位控制列 -->
+    <section class="location-card" aria-label="定位控制">
+      <div class="location-info">
+        <div class="location-status-row">
+          <span id="locationDot" class="status-dot idle" aria-hidden="true"></span>
+          <strong id="locationTitle">尚未開啟定位</strong>
+        </div>
+        <p id="locationDesc" class="location-desc">
+          點擊「開啟定位搜尋」取得你目前的 GPS 位置，自動篩選 200–500 公尺內的高評價美食。
+        </p>
+      </div>
+      <div class="location-buttons">
+        <button id="locateBtn" class="btn btn-primary" type="button">
+          📍 開啟定位搜尋
+        </button>
+        <button id="demoLocationBtn" class="btn btn-secondary" type="button">
+          🧭 使用範例位置（台北信義）
+        </button>
+      </div>
+    </section>
+
+    <!-- 篩選條件列 -->
+    <section class="filters-panel" aria-label="篩選條件">
+      <div class="filters-header">
+        <h2>篩選條件</h2>
+        <div class="filters-header-actions">
+          <label class="toggle-label">
+            <input id="onlyOpenCheckbox" type="checkbox" />
+            <span>僅顯示營業中</span>
+          </label>
+          <button id="resetFiltersBtn" class="btn-link" type="button">恢復預設條件</button>
+        </div>
+      </div>
+
+      <div class="filters-grid">
+        <label class="filter-field">
+          <span>總評分（最低）</span>
+          <select id="minRatingSelect">
+            <option value="4.1" selected>★ 4.1 以上（預設）</option>
+            <option value="4.3">★ 4.3 以上</option>
+            <option value="4.5">★ 4.5 以上</option>
+            <option value="3.5">★ 3.5 以上（放寬）</option>
+          </select>
+        </label>
+
+        <label class="filter-field">
+          <span>總評論數（最低）</span>
+          <select id="minReviewsSelect">
+            <option value="150" selected>150 則以上（預設）</option>
+            <option value="300">300 則以上</option>
+            <option value="500">500 則以上</option>
+            <option value="50">50 則以上（放寬）</option>
+          </select>
+        </label>
+
+        <label class="filter-field">
+          <span>近半年評分（最低）</span>
+          <select id="minRecentRatingSelect">
+            <option value="4.0" selected>★ 4.0 以上（預設）</option>
+            <option value="4.2">★ 4.2 以上</option>
+            <option value="4.4">★ 4.4 以上</option>
+            <option value="3.5">★ 3.5 以上（放寬）</option>
+          </select>
+        </label>
+
+        <label class="filter-field">
+          <span>距離範圍</span>
+          <select id="distanceRangeSelect">
+            <option value="50-200">50 – 200 公尺</option>
+            <option value="200-500" selected>200 – 500 公尺（預設）</option>
+            <option value="0-500">500 公尺以內</option>
+            <option value="0-1000">1 公里以內</option>
+          </select>
+        </label>
+
+        <label class="filter-field">
+          <span>價格區間</span>
+          <select id="priceRangeSelect">
+            <option value="all" selected>不限價格</option>
+            <option value="0-100">100 元內（≤ NT$100）</option>
+            <option value="101-120">到 120 元（NT$101–120）</option>
+            <option value="121-150">到 150 元（NT$121–150）</option>
+            <option value="151-180">到 180 元（NT$151–180）</option>
+            <option value="181-299">250 元區間（NT$181–299）</option>
+            <option value="300-Infinity">300 元以上（≥ NT$300）</option>
+          </select>
+        </label>
+
+        <label class="filter-field">
+          <span>排序方式</span>
+          <select id="sortBySelect">
+            <option value="distance" selected>距離由近到遠</option>
+            <option value="rating">總評分由高到低</option>
+            <option value="recentRating">近半年評分由高到低</option>
+            <option value="reviews">評論數由多到少</option>
+          </select>
+        </label>
+
+        <label class="filter-field">
+          <span>關鍵字搜尋</span>
+          <input id="keywordInput" type="search" placeholder="搜尋店名、菜色（如拉麵、牛排）" />
+        </label>
+      </div>
+    </section>
+
+    <!-- 類型分類列 -->
+    <section class="category-bar" aria-label="美食類型分類">
+      <div id="categoryChips" class="category-chips" role="tablist"></div>
+    </section>
+
+    <!-- 結果摘要 -->
+    <div class="results-meta">
+      <p id="resultsSummary">請先開啟定位或使用範例位置開始搜尋。</p>
+    </div>
+
+    <!-- 餐廳卡片列表 -->
+    <section id="restaurantList" class="restaurant-grid" aria-live="polite"></section>
+  </main>
+
+  <!-- 完整菜單與售價 Modal -->
+  <dialog id="menuModal" class="modal" aria-labelledby="menuModalTitle">
+    <div class="modal-header">
+      <div>
+        <span id="menuModalCategory" class="category-pill"></span>
+        <h3 id="menuModalTitle">餐廳名稱</h3>
+        <p id="menuModalMeta" class="modal-meta"></p>
+      </div>
+      <button id="closeMenuModalBtn" class="icon-btn" type="button" aria-label="關閉視窗">✕</button>
+    </div>
+    <div id="menuModalBody" class="modal-body"></div>
+    <div class="modal-footer">
+      <a id="menuModalMapLink" class="btn btn-primary" href="#" target="_blank" rel="noopener noreferrer">
+        🗺️ 在 Google 地圖開啟導航
+      </a>
+      <button id="closeMenuModalFooterBtn" class="btn btn-secondary" type="button">關閉</button>
+    </div>
+  </dialog>
+
+  <!-- Google Places API 設定 Modal -->
+  <dialog id="apiModal" class="modal" aria-labelledby="apiModalTitle">
+    <div class="modal-header">
+      <div>
+        <h3 id="apiModalTitle">Google Places API 串接設定</h3>
+        <p class="modal-meta">預留真實 API 串接介面，未設定時使用內建模擬資料</p>
+      </div>
+      <button id="closeApiModalBtn" class="icon-btn" type="button" aria-label="關閉視窗">✕</button>
+    </div>
+    <form id="apiSettingsForm" class="modal-body api-form">
+      <div class="info-box">
+        <strong>串接說明：</strong>
+        <ul>
+          <li>填入 Google Maps Platform 的 <code>Places API (New)</code> Key 後，可切換為即時搜尋附近餐廳。</li>
+          <li>Google Places API 原生僅回傳總評分與最新 5 則評論，不直接提供完整菜單售價；切換至 API 模式時，系統會以最新評論估算近半年分數，並提供 Google 地圖菜單連結。</li>
+          <li>API Key 僅儲存在你的瀏覽器 <code>localStorage</code> 中，不會上傳至任何第三方伺服器。</li>
+        </ul>
+      </div>
+
+      <label class="form-group">
+        <span>資料來源模式</span>
+        <select id="dataSourceSelect">
+          <option value="demo">模擬資料模式（完整展示評分、近半年評分、菜單與售價）</option>
+          <option value="google_places">Google Places API (New) 即時模式</option>
+        </select>
+      </label>
+
+      <label class="form-group">
+        <span>Google Places API Key</span>
+        <input id="apiKeyInput" type="password" placeholder="AIzaSy..." autocomplete="off" />
+      </label>
+
+      <div class="modal-footer">
+        <button id="clearApiKeyBtn" class="btn btn-outline" type="button">清除設定</button>
+        <button class="btn btn-primary" type="submit">儲存設定</button>
+      </div>
+    </form>
+  </dialog>
+
+  <script src="data.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

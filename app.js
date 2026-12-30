@@ -1,0 +1,693 @@
+(() => {
+  const STORAGE_KEY_API = "nearby_food_finder_api_config";
+
+  const state = {
+    userCoords: null, // { lat, lng, accuracy?, label? }
+    restaurants: [],
+    selectedCategory: "全部",
+    filters: {
+      minRating: 4.1,
+      minReviews: 150,
+      minRecentRating: 4.0,
+      distanceRange: "200-500",
+      priceRange: "all",
+      onlyOpen: false,
+      sortBy: "distance",
+      keyword: "",
+    },
+    apiConfig: loadApiConfig(),
+  };
+
+  // DOM 元素
+  const els = {
+    dataSourceBadge: document.getElementById("dataSourceBadge"),
+    openApiModalBtn: document.getElementById("openApiModalBtn"),
+    locationDot: document.getElementById("locationDot"),
+    locationTitle: document.getElementById("locationTitle"),
+    locationDesc: document.getElementById("locationDesc"),
+    locateBtn: document.getElementById("locateBtn"),
+    demoLocationBtn: document.getElementById("demoLocationBtn"),
+    onlyOpenCheckbox: document.getElementById("onlyOpenCheckbox"),
+    resetFiltersBtn: document.getElementById("resetFiltersBtn"),
+    minRatingSelect: document.getElementById("minRatingSelect"),
+    minReviewsSelect: document.getElementById("minReviewsSelect"),
+    minRecentRatingSelect: document.getElementById("minRecentRatingSelect"),
+    distanceRangeSelect: document.getElementById("distanceRangeSelect"),
+    priceRangeSelect: document.getElementById("priceRangeSelect"),
+    sortBySelect: document.getElementById("sortBySelect"),
+    keywordInput: document.getElementById("keywordInput"),
+    categoryChips: document.getElementById("categoryChips"),
+    resultsSummary: document.getElementById("resultsSummary"),
+    restaurantList: document.getElementById("restaurantList"),
+    // 菜單 Modal
+    menuModal: document.getElementById("menuModal"),
+    menuModalCategory: document.getElementById("menuModalCategory"),
+    menuModalTitle: document.getElementById("menuModalTitle"),
+    menuModalMeta: document.getElementById("menuModalMeta"),
+    menuModalBody: document.getElementById("menuModalBody"),
+    menuModalMapLink: document.getElementById("menuModalMapLink"),
+    closeMenuModalBtn: document.getElementById("closeMenuModalBtn"),
+    closeMenuModalFooterBtn: document.getElementById("closeMenuModalFooterBtn"),
+    // API Modal
+    apiModal: document.getElementById("apiModal"),
+    apiSettingsForm: document.getElementById("apiSettingsForm"),
+    dataSourceSelect: document.getElementById("dataSourceSelect"),
+    apiKeyInput: document.getElementById("apiKeyInput"),
+    clearApiKeyBtn: document.getElementById("clearApiKeyBtn"),
+    closeApiModalBtn: document.getElementById("closeApiModalBtn"),
+  };
+
+  function loadApiConfig() {
+    try {
+      const raw = localStorage.getItem(STORAGE_KEY_API);
+      if (raw) return JSON.parse(raw);
+    } catch (_) {}
+    return { mode: "demo", apiKey: "" };
+  }
+
+  function saveApiConfig(config) {
+    state.apiConfig = config;
+    try {
+      localStorage.setItem(STORAGE_KEY_API, JSON.stringify(config));
+    } catch (_) {}
+    updateDataSourceBadge();
+  }
+
+  function updateDataSourceBadge() {
+    const isLive = state.apiConfig.mode === "google_places" && Boolean(state.apiConfig.apiKey);
+    els.dataSourceBadge.textContent = isLive ? "Google Places API 模式" : "模擬資料模式";
+    els.dataSourceBadge.className = `badge ${isLive ? "badge-live" : "badge-demo"}`;
+  }
+
+  // 計算兩點間 Haversine 距離（公尺）
+  function haversineMeters(lat1, lng1, lat2, lng2) {
+    const R = 6371000;
+    const toRad = (deg) => (deg * Math.PI) / 180;
+    const dLat = toRad(lat2 - lat1);
+    const dLng = toRad(lng2 - lng1);
+    const a =
+      Math.sin(dLat / 2) ** 2 +
+      Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+    return Math.round(2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a)));
+  }
+
+  // 根據基準點與公尺偏移產生座標
+  function offsetCoords(baseLat, baseLng, northM, eastM) {
+    const lat = baseLat + northM / 111320;
+    const lng = baseLng + eastM / (111320 * Math.cos((baseLat * Math.PI) / 180));
+    return { lat, lng };
+  }
+
+  // 判斷目前是否營業中（模擬資料用）
+  function isOpenNow(hours) {
+    if (typeof hours?.isOpenNow === "boolean") return hours.isOpenNow;
+    const nowHour = new Date().getHours();
+    if (hours.close > 24) {
+      return nowHour >= hours.open || nowHour < hours.close - 24;
+    }
+    return nowHour >= hours.open && nowHour < hours.close;
+  }
+
+  // 產生相對於使用者定位的模擬餐廳資料
+  function buildMockRestaurants(coords) {
+    return MOCK_RESTAURANTS_TEMPLATE.map((item) => {
+      const pos = offsetCoords(coords.lat, coords.lng, item.offsetNorthM, item.offsetEastM);
+      const distanceM = haversineMeters(coords.lat, coords.lng, pos.lat, pos.lng);
+      return {
+        ...item,
+        lat: pos.lat,
+        lng: pos.lng,
+        distanceM,
+        openNow: isOpenNow(item.hours),
+        mapUrl: `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(`${item.name} ${item.address}`)}`,
+      };
+    });
+  }
+
+  // 預留：Google Places API (New) Nearby Search 串接
+  async function fetchGooglePlacesRestaurants(coords, apiKey) {
+    const [, maxDist] = state.filters.distanceRange.split("-").map(Number);
+    const radius = Math.min(Math.max(maxDist || 500, 200), 1000);
+
+    const response = await fetch("https://places.googleapis.com/v1/places:searchNearby", {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        "X-Goog-Api-Key": apiKey,
+        "X-Goog-FieldMask":
+          "places.id,places.displayName,places.formattedAddress,places.location,places.rating,places.userRatingCount,places.regularOpeningHours,places.currentOpeningHours,places.primaryTypeDisplayName,places.priceLevel,places.reviews,places.photos,places.googleMapsUri",
+      },
+      body: JSON.stringify({
+        includedTypes: ["restaurant", "cafe", "bakery"],
+        maxResultCount: 20,
+        languageCode: "zh-TW",
+        locationRestriction: {
+          circle: {
+            center: { latitude: coords.lat, longitude: coords.lng },
+            radius,
+          },
+        },
+      }),
+    });
+
+    if (!response.ok) {
+      const errText = await response.text();
+      throw new Error(`Google Places API 錯誤 (${response.status}): ${errText}`);
+    }
+
+    const data = await response.json();
+    const places = data.places || [];
+    const sixMonthsAgo = Date.now() - 180 * 24 * 60 * 60 * 1000;
+
+    return places.map((p) => {
+      const lat = p.location?.latitude ?? coords.lat;
+      const lng = p.location?.longitude ?? coords.lng;
+      const distanceM = haversineMeters(coords.lat, coords.lng, lat, lng);
+
+      // 以 API 回傳的最新評論估算近半年平均評分
+      const recentReviews = (p.reviews || []).filter((r) => {
+        const ts = r.publishTime ? Date.parse(r.publishTime) : 0;
+        return ts >= sixMonthsAgo && typeof r.rating === "number";
+      });
+      const recentAvg =
+        recentReviews.length > 0
+          ? Number(
+              (
+                recentReviews.reduce((sum, r) => sum + r.rating, 0) / recentReviews.length
+              ).toFixed(1)
+            )
+          : p.rating ?? 0;
+
+      const weekdayDesc = p.regularOpeningHours?.weekdayDescriptions?.[0] || "請查看 Google 地圖營業時間";
+
+      // 自動從 Google Places API (New) 取得店家照片 URL（最多取 4 張）
+      const photos = (p.photos || [])
+        .slice(0, 4)
+        .filter((ph) => ph.name)
+        .map(
+          (ph) =>
+            `https://places.googleapis.com/v1/${ph.name}/media?maxHeightPx=480&maxWidthPx=800&key=${encodeURIComponent(apiKey)}`
+        );
+
+      const priceLevelMap = {
+        PRICE_LEVEL_FREE: { avg: 0, label: "免費" },
+        PRICE_LEVEL_INEXPENSIVE: { avg: 120, label: "平價（約 NT$100–150）" },
+        PRICE_LEVEL_MODERATE: { avg: 250, label: "中等（約 NT$180–300）" },
+        PRICE_LEVEL_EXPENSIVE: { avg: 480, label: "中高價（約 NT$350–600）" },
+        PRICE_LEVEL_VERY_EXPENSIVE: { avg: 850, label: "高價（NT$600 以上）" },
+      };
+      const priceInfo = priceLevelMap[p.priceLevel];
+
+      return {
+        id: p.id,
+        name: p.displayName?.text || "未命名餐廳",
+        category: p.primaryTypeDisplayName?.text || "餐廳",
+        photos,
+        photoSource: photos.length > 0 ? "Google 地圖照片" : null,
+        rating: p.rating ?? 0,
+        reviewCount: p.userRatingCount ?? 0,
+        recent6MonthsRating: recentAvg,
+        lat,
+        lng,
+        distanceM,
+        address: p.formattedAddress || "地址未提供",
+        hours: { text: weekdayDesc },
+        openNow: p.currentOpeningHours?.openNow ?? true,
+        avgPrice: priceInfo ? priceInfo.avg : null,
+        priceRange: priceInfo ? priceInfo.label : "請見 Google 地圖菜單",
+        menu: [
+          {
+            section: "菜單資訊",
+            name: "Google Places API 未直接提供完整菜色與單價",
+            desc: "請點擊下方「在 Google 地圖開啟導航」查看店家最新菜單照片與售價",
+            price: null,
+          },
+        ],
+        mapUrl: p.googleMapsUri || `https://www.google.com/maps/search/?api=1&query=${lat},${lng}`,
+      };
+    });
+  }
+
+  async function loadRestaurantsForCoords(coords) {
+    state.userCoords = coords;
+    const isLive = state.apiConfig.mode === "google_places" && Boolean(state.apiConfig.apiKey);
+
+    if (isLive) {
+      setLocationStatus("loading", "正在透過 Google Places API 搜尋附近美食…", `座標：${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`);
+      try {
+        state.restaurants = await fetchGooglePlacesRestaurants(coords, state.apiConfig.apiKey);
+        setLocationStatus("active", coords.label || "已取得 GPS 定位（即時 API）", `座標：${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}`);
+      } catch (err) {
+        console.error(err);
+        state.restaurants = buildMockRestaurants(coords);
+        setLocationStatus(
+          "error",
+          "Google Places API 呼叫失敗，已自動切換為模擬資料",
+          err.message
+        );
+      }
+    } else {
+      state.restaurants = buildMockRestaurants(coords);
+      const accuracyText = coords.accuracy ? `（誤差約 ${Math.round(coords.accuracy)} 公尺）` : "";
+      setLocationStatus(
+        "active",
+        coords.label || "已取得你的 GPS 定位",
+        `座標：${coords.lat.toFixed(5)}, ${coords.lng.toFixed(5)}${accuracyText}`
+      );
+    }
+
+    render();
+  }
+
+  function setLocationStatus(status, title, desc) {
+    els.locationDot.className = `status-dot ${status}`;
+    els.locationTitle.textContent = title;
+    els.locationDesc.textContent = desc;
+  }
+
+  // 開啟瀏覽器 GPS 定位
+  function requestGeolocation() {
+    if (!("geolocation" in navigator)) {
+      setLocationStatus("error", "此瀏覽器不支援 GPS 定位", "請改用「使用範例位置」體驗功能。");
+      return;
+    }
+
+    setLocationStatus("loading", "正在取得你的 GPS 定位…", "請在瀏覽器彈出視窗中允許存取位置資訊。");
+    navigator.geolocation.getCurrentPosition(
+      (pos) => {
+        loadRestaurantsForCoords({
+          lat: pos.coords.latitude,
+          lng: pos.coords.longitude,
+          accuracy: pos.coords.accuracy,
+          label: "已取得你的即時 GPS 定位",
+        });
+      },
+      (err) => {
+        const msgMap = {
+          1: "你拒絕了定位權限，請在瀏覽器網址列重新允許位置存取，或改用「使用範例位置」。",
+          2: "無法取得目前位置訊號，請確認裝置定位已開啟。",
+          3: "定位逾時，請再試一次或改用「使用範例位置」。",
+        };
+        setLocationStatus("error", "定位失敗", msgMap[err.code] || err.message);
+      },
+      { enableHighAccuracy: true, timeout: 10000, maximumAge: 30000 }
+    );
+  }
+
+  // 套用核心條件篩選（不含類型，用來計算各類型筆數）
+  function getBaseFilteredRestaurants() {
+    const { minRating, minReviews, minRecentRating, distanceRange, priceRange, onlyOpen, keyword } = state.filters;
+    const [minDist, maxDist] = distanceRange.split("-").map(Number);
+    const kw = keyword.trim().toLowerCase();
+
+    return state.restaurants.filter((r) => {
+      if (r.rating < minRating) return false;
+      if (r.reviewCount < minReviews) return false;
+      if (r.recent6MonthsRating < minRecentRating) return false;
+      if (r.distanceM < minDist || r.distanceM > maxDist) return false;
+      if (priceRange !== "all") {
+        const [minP, maxP] = priceRange.split("-").map(Number);
+        const price = getRestaurantAvgPrice(r);
+        if (price == null || price < minP || price > maxP) return false;
+      }
+      if (onlyOpen && !r.openNow) return false;
+      if (kw) {
+        const inName = r.name.toLowerCase().includes(kw);
+        const inCategory = r.category.toLowerCase().includes(kw);
+        const inMenu = r.menu.some((m) => m.name.toLowerCase().includes(kw));
+        if (!inName && !inCategory && !inMenu) return false;
+      }
+      return true;
+    });
+  }
+
+  function getRestaurantAvgPrice(r) {
+    if (typeof r.avgPrice === "number") return r.avgPrice;
+    const pricedItems = (r.menu || []).filter((m) => typeof m.price === "number");
+    if (pricedItems.length > 0) {
+      return Math.round(pricedItems.reduce((s, m) => s + m.price, 0) / pricedItems.length);
+    }
+    return null;
+  }
+
+  function renderCategoryChips(baseList) {
+    const counts = new Map();
+    counts.set("全部", baseList.length);
+    for (const r of baseList) {
+      counts.set(r.category, (counts.get(r.category) || 0) + 1);
+    }
+
+    if (state.selectedCategory !== "全部" && !counts.has(state.selectedCategory)) {
+      state.selectedCategory = "全部";
+    }
+
+    els.categoryChips.innerHTML = "";
+    for (const [cat, count] of counts.entries()) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.role = "tab";
+      btn.className = `chip ${state.selectedCategory === cat ? "active" : ""}`;
+      btn.setAttribute("aria-selected", String(state.selectedCategory === cat));
+      btn.innerHTML = `<span>${escapeHtml(cat)}</span><span class="chip-count">${count}</span>`;
+      btn.addEventListener("click", () => {
+        state.selectedCategory = cat;
+        render();
+      });
+      els.categoryChips.appendChild(btn);
+    }
+  }
+
+  function sortRestaurants(list) {
+    const sorted = [...list];
+    switch (state.filters.sortBy) {
+      case "rating":
+        sorted.sort((a, b) => b.rating - a.rating || a.distanceM - b.distanceM);
+        break;
+      case "recentRating":
+        sorted.sort((a, b) => b.recent6MonthsRating - a.recent6MonthsRating || a.distanceM - b.distanceM);
+        break;
+      case "reviews":
+        sorted.sort((a, b) => b.reviewCount - a.reviewCount || a.distanceM - b.distanceM);
+        break;
+      case "distance":
+      default:
+        sorted.sort((a, b) => a.distanceM - b.distanceM);
+        break;
+    }
+    return sorted;
+  }
+
+  function render() {
+    if (!state.userCoords) {
+      els.categoryChips.innerHTML = "";
+      els.restaurantList.innerHTML = `
+        <div class="empty-state">
+          <div style="font-size:2.4rem">📍</div>
+          <h3>請先開啟定位搜尋附近美食</h3>
+          <p>系統將自動篩選 200–500 公尺內、4.1★ 以上、評論 150 則以上、近半年 4.0★ 以上的餐廳。</p>
+        </div>
+      `;
+      return;
+    }
+
+    const baseList = getBaseFilteredRestaurants();
+    renderCategoryChips(baseList);
+
+    const visibleList = sortRestaurants(
+      state.selectedCategory === "全部"
+        ? baseList
+        : baseList.filter((r) => r.category === state.selectedCategory)
+    );
+
+    const [minDist, maxDist] = state.filters.distanceRange.split("-");
+    els.resultsSummary.textContent = `找到 ${visibleList.length} 間符合條件的美食（總評分 ≥ ${state.filters.minRating}★、評論 ≥ ${state.filters.minReviews} 則、近半年 ≥ ${state.filters.minRecentRating}★、距離 ${minDist}–${maxDist}m）`;
+
+    if (visibleList.length === 0) {
+      els.restaurantList.innerHTML = `
+        <div class="empty-state">
+          <div style="font-size:2.2rem">🍽️</div>
+          <h3>目前沒有符合所有條件的餐廳</h3>
+          <p>可以試著放寬距離範圍、降低評分門檻，或切換其他美食類型。</p>
+        </div>
+      `;
+      return;
+    }
+
+    els.restaurantList.innerHTML = "";
+    for (const r of visibleList) {
+      const walkMin = Math.max(1, Math.round(r.distanceM / 75));
+      const previewItems = r.menu.slice(0, 3);
+      const coverPhoto = r.photos && r.photos.length > 0 ? r.photos[0] : null;
+      const photoTag = r.photoSource || (coverPhoto ? "店家示意照" : "");
+      const avgPrice = getRestaurantAvgPrice(r);
+
+      const card = document.createElement("article");
+      card.className = "restaurant-card";
+      card.innerHTML = `
+        <div class="card-photo-wrap">
+          ${
+            coverPhoto
+              ? `<img class="card-photo" src="${escapeHtml(coverPhoto)}" alt="${escapeHtml(r.name)} 店家照片" loading="lazy" />`
+              : `<div class="card-photo-fallback"><span>🍽️</span>暫無店家照片</div>`
+          }
+          <span class="photo-status-pill ${r.openNow ? "open" : "closed"}">${r.openNow ? "● 營業中" : "● 已打烊"}</span>
+          <span class="photo-distance-pill">${r.distanceM}m · 步行 ${walkMin} 分</span>
+          ${photoTag ? `<span class="photo-source-tag">${escapeHtml(photoTag)}</span>` : ""}
+        </div>
+
+        <div class="card-body">
+          <div class="card-top">
+            <div>
+              <div class="card-badges">
+                <span class="category-pill">${escapeHtml(r.category)}</span>
+                ${avgPrice != null ? `<span class="price-pill">約 NT$${avgPrice}</span>` : ""}
+              </div>
+              <h3 class="card-title">${escapeHtml(r.name)}</h3>
+            </div>
+          </div>
+
+          <div class="rating-row">
+            <span class="rating-pill"><span class="star">★</span> ${r.rating.toFixed(1)}</span>
+            <span class="rating-pill recent-pill">近半年 ★ ${r.recent6MonthsRating.toFixed(1)}</span>
+            <span class="review-count">${r.reviewCount} 則評論</span>
+          </div>
+
+          <div class="info-list">
+            <div class="info-item">
+              <span aria-hidden="true">📍</span>
+              <span>${escapeHtml(r.address)}</span>
+            </div>
+            <div class="info-item">
+              <span aria-hidden="true">🕒</span>
+              <span>${escapeHtml(r.hours.text)}</span>
+            </div>
+            <div class="info-item">
+              <span aria-hidden="true">💰</span>
+              <span>消費區間：${escapeHtml(r.priceRange)}</span>
+            </div>
+          </div>
+
+          <div class="menu-preview">
+            <p class="menu-preview-title">招牌菜單與售價</p>
+            <ul class="menu-preview-list">
+              ${previewItems
+                .map(
+                  (m) => `
+                <li class="menu-preview-item">
+                  <span>${escapeHtml(m.name)}</span>
+                  <span class="price">${m.price != null ? `NT$${m.price}` : "見地圖"}</span>
+                </li>
+              `
+                )
+                .join("")}
+            </ul>
+          </div>
+
+          <div class="card-actions">
+            <button class="btn btn-primary view-menu-btn" type="button">📖 完整菜單與售價</button>
+            <a class="btn btn-secondary" href="${escapeHtml(r.mapUrl)}" target="_blank" rel="noopener noreferrer">🗺️ 導航</a>
+          </div>
+        </div>
+      `;
+
+      const imgEl = card.querySelector(".card-photo");
+      if (imgEl) {
+        imgEl.addEventListener("error", () => {
+          imgEl.replaceWith(createPhotoFallback());
+        });
+      }
+
+      card.querySelector(".view-menu-btn").addEventListener("click", () => openMenuModal(r));
+      els.restaurantList.appendChild(card);
+    }
+  }
+
+  function openMenuModal(r) {
+    els.menuModalCategory.textContent = r.category;
+    els.menuModalTitle.textContent = r.name;
+    els.menuModalMeta.textContent = `★ ${r.rating.toFixed(1)}（${r.reviewCount} 則評論）・近半年 ★ ${r.recent6MonthsRating.toFixed(1)}・距離 ${r.distanceM} 公尺`;
+    els.menuModalMapLink.href = r.mapUrl;
+
+    // 依菜單分類分組
+    const grouped = new Map();
+    for (const item of r.menu) {
+      const sec = item.section || "菜單";
+      if (!grouped.has(sec)) grouped.set(sec, []);
+      grouped.get(sec).push(item);
+    }
+
+    let html = "";
+
+    if (r.photos && r.photos.length > 0) {
+      html += `
+        <div class="modal-photos">
+          ${r.photos
+            .map(
+              (url, idx) =>
+                `<img src="${escapeHtml(url)}" alt="${escapeHtml(r.name)} 照片 ${idx + 1}" loading="lazy" />`
+            )
+            .join("")}
+        </div>
+      `;
+    }
+
+    html += `
+      <div class="info-box" style="margin-bottom:16px">
+        <div><strong>地址：</strong>${escapeHtml(r.address)}</div>
+        <div><strong>營業時間：</strong>${escapeHtml(r.hours.text)}</div>
+        <div><strong>平均消費：</strong>${escapeHtml(r.priceRange)}</div>
+      </div>
+    `;
+
+    for (const [section, items] of grouped.entries()) {
+      html += `
+        <div class="menu-section">
+          <h4>${escapeHtml(section)}</h4>
+          <table class="menu-table">
+            <tbody>
+              ${items
+                .map(
+                  (m) => `
+                <tr>
+                  <td>
+                    <strong>${escapeHtml(m.name)}</strong>
+                    ${m.desc ? `<span class="menu-item-desc">${escapeHtml(m.desc)}</span>` : ""}
+                  </td>
+                  <td class="price-col">${m.price != null ? `NT$${m.price}` : "—"}</td>
+                </tr>
+              `
+                )
+                .join("")}
+            </tbody>
+          </table>
+        </div>
+      `;
+    }
+
+    els.menuModalBody.innerHTML = html;
+    els.menuModalBody.querySelectorAll(".modal-photos img").forEach((img) => {
+      img.addEventListener("error", () => img.remove());
+    });
+    els.menuModal.showModal();
+  }
+
+  function createPhotoFallback() {
+    const div = document.createElement("div");
+    div.className = "card-photo-fallback";
+    div.innerHTML = "<span>🍽️</span>照片載入失敗";
+    return div;
+  }
+
+  function escapeHtml(str) {
+    return String(str)
+      .replaceAll("&", "&amp;")
+      .replaceAll("<", "&lt;")
+      .replaceAll(">", "&gt;")
+      .replaceAll('"', "&quot;")
+      .replaceAll("'", "&#39;");
+  }
+
+  // 事件綁定
+  els.locateBtn.addEventListener("click", requestGeolocation);
+  els.demoLocationBtn.addEventListener("click", () => loadRestaurantsForCoords(DEFAULT_DEMO_COORDS));
+
+  els.minRatingSelect.addEventListener("change", (e) => {
+    state.filters.minRating = Number(e.target.value);
+    render();
+  });
+  els.minReviewsSelect.addEventListener("change", (e) => {
+    state.filters.minReviews = Number(e.target.value);
+    render();
+  });
+  els.minRecentRatingSelect.addEventListener("change", (e) => {
+    state.filters.minRecentRating = Number(e.target.value);
+    render();
+  });
+  els.distanceRangeSelect.addEventListener("change", (e) => {
+    state.filters.distanceRange = e.target.value;
+    render();
+  });
+  els.priceRangeSelect.addEventListener("change", (e) => {
+    state.filters.priceRange = e.target.value;
+    render();
+  });
+  els.sortBySelect.addEventListener("change", (e) => {
+    state.filters.sortBy = e.target.value;
+    render();
+  });
+  els.onlyOpenCheckbox.addEventListener("change", (e) => {
+    state.filters.onlyOpen = e.target.checked;
+    render();
+  });
+  els.keywordInput.addEventListener("input", (e) => {
+    state.filters.keyword = e.target.value;
+    render();
+  });
+
+  els.resetFiltersBtn.addEventListener("click", () => {
+    state.filters = {
+      minRating: 4.1,
+      minReviews: 150,
+      minRecentRating: 4.0,
+      distanceRange: "200-500",
+      priceRange: "all",
+      onlyOpen: false,
+      sortBy: "distance",
+      keyword: "",
+    };
+    state.selectedCategory = "全部";
+    els.minRatingSelect.value = "4.1";
+    els.minReviewsSelect.value = "150";
+    els.minRecentRatingSelect.value = "4.0";
+    els.distanceRangeSelect.value = "200-500";
+    els.priceRangeSelect.value = "all";
+    els.sortBySelect.value = "distance";
+    els.onlyOpenCheckbox.checked = false;
+    els.keywordInput.value = "";
+    render();
+  });
+
+  // Modal 關閉（含點擊背景關閉）
+  function bindDialogClose(dialog, closeBtns) {
+    closeBtns.forEach((btn) => btn.addEventListener("click", () => dialog.close()));
+    dialog.addEventListener("click", (e) => {
+      if (e.target === dialog) dialog.close();
+    });
+  }
+
+  bindDialogClose(els.menuModal, [els.closeMenuModalBtn, els.closeMenuModalFooterBtn]);
+  bindDialogClose(els.apiModal, [els.closeApiModalBtn]);
+
+  // API 設定 Modal
+  els.openApiModalBtn.addEventListener("click", () => {
+    els.dataSourceSelect.value = state.apiConfig.mode;
+    els.apiKeyInput.value = state.apiConfig.apiKey;
+    els.apiModal.showModal();
+  });
+
+  els.apiSettingsForm.addEventListener("submit", (e) => {
+    e.preventDefault();
+    saveApiConfig({
+      mode: els.dataSourceSelect.value,
+      apiKey: els.apiKeyInput.value.trim(),
+    });
+    els.apiModal.close();
+    if (state.userCoords) {
+      loadRestaurantsForCoords(state.userCoords);
+    }
+  });
+
+  els.clearApiKeyBtn.addEventListener("click", () => {
+    saveApiConfig({ mode: "demo", apiKey: "" });
+    els.dataSourceSelect.value = "demo";
+    els.apiKeyInput.value = "";
+    els.apiModal.close();
+    if (state.userCoords) {
+      loadRestaurantsForCoords(state.userCoords);
+    }
+  });
+
+  // 初始化
+  updateDataSourceBadge();
+  render();
+})();
