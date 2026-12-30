@@ -164,12 +164,12 @@
     </div>
   </dialog>
 
-  <!-- Google Places API 設定 Modal -->
+  <!-- API 設定 Modal -->
   <dialog id="apiModal" class="modal" aria-labelledby="apiModalTitle">
     <div class="modal-header">
       <div>
-        <h3 id="apiModalTitle">Google Places API 串接設定</h3>
-        <p class="modal-meta">預留真實 API 串接介面，未設定時使用內建模擬資料</p>
+        <h3 id="apiModalTitle">API 串接設定</h3>
+        <p class="modal-meta">支援 Gemini API Key（內建 Google 地圖搜尋）或 Google Places API Key</p>
       </div>
       <button id="closeApiModalBtn" class="icon-btn" type="button" aria-label="關閉視窗">✕</button>
     </div>
@@ -177,9 +177,9 @@
       <div class="info-box">
         <strong>串接說明：</strong>
         <ul>
-          <li>請在 Google Cloud Console 啟用 <code>Maps JavaScript API</code> 與 <code>Places API (New)</code>，並填入 <code>AIza...</code> 開頭的 API Key。</li>
-          <li>Google Places API 原生僅回傳總評分與最新 5 則評論，不直接提供完整菜單售價；系統會以最新評論估算近半年分數，並自動載入 Google 地圖照片與導航連結。</li>
-          <li>API Key 僅儲存在你的瀏覽器 <code>localStorage</code> 中，建議在 Google Cloud Console 設定 HTTP Referrer 限制（如 <code>https://keyhandchen.github.io/*</code>）。</li>
+          <li><strong>Gemini API 模式（推薦）</strong>：直接填入 Google AI Studio 取得的 <code>Gemini API Key</code>，系統會透過 <code>gemini-2.5-flash</code> + Google 地圖搜尋附近真實餐廳、評分、營業時間與常見菜單售價。</li>
+          <li><strong>Google Places API 模式</strong>：需在 Google Cloud Console 啟用 <code>Maps JavaScript API</code> 與 <code>Places API (New)</code>，可自動載入店家 Google 地圖實景照片。</li>
+          <li>API Key 僅儲存在你的瀏覽器 <code>localStorage</code> 中，不會上傳至任何第三方伺服器。</li>
         </ul>
       </div>
 
@@ -187,12 +187,13 @@
         <span>資料來源模式</span>
         <select id="dataSourceSelect">
           <option value="demo">模擬資料模式（完整展示評分、近半年評分、菜單與售價）</option>
-          <option value="google_places">Google Places API (New) 即時模式</option>
+          <option value="gemini">Gemini API + Google 地圖模式（推薦，使用 Gemini API Key）</option>
+          <option value="google_places">Google Places API 即時模式（使用 Google Maps API Key）</option>
         </select>
       </label>
 
       <label class="form-group">
-        <span>Google Places API Key</span>
+        <span>API Key（Gemini 或 Google Maps）</span>
         <input id="apiKeyInput" type="password" placeholder="AIzaSy..." autocomplete="off" />
       </label>
 
