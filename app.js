@@ -1024,7 +1024,8 @@
     }
   });
 
-  // 初始化
+  // 初始化：頁面載入時自動開啟定位搜尋
   updateDataSourceBadge();
   render();
+  requestGeolocation();
 })();
